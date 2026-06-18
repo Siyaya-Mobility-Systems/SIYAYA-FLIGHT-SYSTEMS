@@ -1,0 +1,6 @@
+node_modules/
+vite-dev.log
+*.log
+.env
+.env.*
+

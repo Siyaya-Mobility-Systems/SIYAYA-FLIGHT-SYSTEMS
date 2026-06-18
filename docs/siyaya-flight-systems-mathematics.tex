@@ -1,0 +1,1303 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{siunitx}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage{microtype}
+
+\definecolor{siyayaorange}{HTML}{F47721}
+\definecolor{siyayanavy}{HTML}{17233D}
+\definecolor{codebackground}{HTML}{F6F3ED}
+\definecolor{codecomment}{HTML}{58705B}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=siyayanavy,
+  urlcolor=siyayaorange,
+  citecolor=siyayanavy,
+  pdftitle={Mathematics of Siyaya Flight Systems},
+  pdfauthor={Siyaya Flight Systems}
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\textcolor{siyayanavy}{SIYAYA FLIGHT SYSTEMS}}
+\rhead{\textcolor{siyayaorange}{SIMULATION NOTE}}
+\cfoot{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.65em}
+\setlist[itemize]{topsep=0.2em,itemsep=0.2em}
+\setlist[enumerate]{topsep=0.2em,itemsep=0.2em}
+
+\lstdefinestyle{siyaya}{
+  backgroundcolor=\color{codebackground},
+  basicstyle=\ttfamily\small,
+  commentstyle=\color{codecomment},
+  keywordstyle=\color{siyayaorange}\bfseries,
+  stringstyle=\color{siyayanavy},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  frame=single,
+  rulecolor=\color{gray!30},
+  breaklines=true,
+  columns=fullflexible,
+  showstringspaces=false,
+  tabsize=2
+}
+
+\newcommand{\vect}[1]{\boldsymbol{#1}}
+\newcommand{\clamp}{\operatorname{clamp}}
+\newcommand{\sgn}{\operatorname{sgn}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\R}{\mathbb{R}}
+
+\title{
+  \vspace{-1.5cm}
+  {\color{siyayaorange}\rule{\textwidth}{2pt}}\\[0.8cm]
+  {\Huge\bfseries Mathematics of}\\[0.15cm]
+  {\Huge\bfseries Siyaya Flight Systems}\\[0.45cm]
+  {\Large A complete technical explanation of the implemented flight model}\\[0.8cm]
+  {\color{siyayaorange}\rule{\textwidth}{2pt}}
+}
+\author{Siyaya Flight Systems}
+\date{June 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This document explains the mathematics implemented in the Siyaya Flight Systems
+interactive simulator. It covers the vehicle state, variable mass, propellant
+consumption, throttle logic, atmospheric density, dynamic pressure, gravity,
+drag, thrust-vector decomposition, pitch guidance, numerical integration,
+staging events, and the rule used to declare orbital insertion. The purpose is
+not to claim that the browser simulation is a flight-certified aerospace
+model. Its purpose is to show, transparently and quantitatively, how a
+two-dimensional educational ascent simulation can turn a set of vehicle
+parameters into an animated launch and live telemetry.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{What Was Simulated}
+
+The simulator models a rocket moving in a vertical plane. Its motion has two
+components:
+\begin{itemize}
+  \item vertical motion, which changes altitude;
+  \item horizontal motion, which changes downrange distance and builds the
+        sideways speed needed for orbit.
+\end{itemize}
+
+The central idea is Newton's second law,
+\begin{equation}
+  \vect{F}_{\mathrm{net}} = m\vect{a},
+\end{equation}
+or equivalently
+\begin{equation}
+  \vect{a} = \frac{\vect{F}_{\mathrm{net}}}{m}.
+\end{equation}
+
+At every simulation step, the program estimates the acceleration produced by
+thrust, gravity, and aerodynamic drag. It then integrates that acceleration to
+obtain velocity, and integrates velocity to obtain position.
+
+\subsection{Scope and limitations}
+
+The model includes:
+\begin{itemize}
+  \item variable vehicle mass as fuel is consumed;
+  \item a configurable payload, fuel load, thrust level, and launch angle;
+  \item altitude-dependent gravity;
+  \item an exponential atmosphere;
+  \item aerodynamic drag and dynamic pressure;
+  \item a programmed pitch-over maneuver;
+  \item a simple maximum-dynamic-pressure throttle reduction;
+  \item staging, engine cutoff, impact, timeout, and orbit events;
+  \item real-time numerical integration.
+\end{itemize}
+
+The model does not include:
+\begin{itemize}
+  \item three-dimensional motion, latitude, longitude, or launch azimuth;
+  \item Earth rotation or the velocity contribution from the launch site;
+  \item winds, weather, lift, angle of attack, or detailed aerodynamics;
+  \item engine-specific impulse, chamber pressure, or changing engine
+        efficiency with altitude;
+  \item rotational attitude dynamics, moments of inertia, or control torques;
+  \item structural bending, propellant slosh, heating, or guidance errors;
+  \item a true multi-stage mass and propulsion model;
+  \item rigorous orbital elements or a full two-body orbital propagator.
+\end{itemize}
+
+This distinction is important: the simulator demonstrates the logic of an
+ascent, but it is not suitable for designing or launching a real vehicle.
+
+\section{Coordinate System and Units}
+
+\subsection{Coordinates}
+
+Let
+\begin{align}
+  x(t) &= \text{horizontal downrange position},\\
+  h(t) &= \text{altitude above the surface},\\
+  v_x(t) &= \dot{x}(t),\\
+  v_y(t) &= \dot{h}(t).
+\end{align}
+
+The total speed is
+\begin{equation}
+  v(t) = \sqrt{v_x(t)^2 + v_y(t)^2}.
+  \label{eq:speed}
+\end{equation}
+
+The guidance angle $\theta$ is measured above the horizontal:
+\begin{itemize}
+  \item $\theta = 90^\circ$ means straight upward;
+  \item $\theta = 0^\circ$ means completely horizontal.
+\end{itemize}
+
+\subsection{Units used by the code}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lll}
+\toprule
+Quantity & Stored unit & Converted unit in equations\\
+\midrule
+Simulation time & seconds & seconds\\
+Altitude & kilometres & metres where required\\
+Downrange distance & kilometres & metres where required\\
+Velocity & metres per second & metres per second\\
+Mass & kilograms & kilograms\\
+Configured thrust & meganewtons & newtons\\
+Dynamic pressure & kilopascals & pascals internally\\
+Acceleration display & multiples of $g_0$ & metres per second squared\\
+\bottomrule
+\end{tabular}
+\caption{Unit conventions in the implementation.}
+\end{table}
+
+The altitude conversion is
+\begin{equation}
+  h_{\mathrm{m}} = 1000h_{\mathrm{km}}.
+\end{equation}
+
+The thrust conversion is
+\begin{equation}
+  T_{\mathrm{N}} = 10^6 T_{\mathrm{MN}}.
+\end{equation}
+
+\section{Configuration and Initial State}
+
+The user controls four parameters:
+\begin{align}
+  m_{\mathrm{payload}} &= \text{payload mass},\\
+  m_{f,0} &= \text{initial propellant mass},\\
+  T_{\mathrm{MN}} &= \text{nominal engine thrust in meganewtons},\\
+  \theta_0 &= \text{initial launch angle}.
+\end{align}
+
+The default configuration is
+\begin{align}
+  m_{\mathrm{payload}} &= \SI{12000}{\kilogram},\\
+  m_{f,0} &= \SI{380000}{\kilogram},\\
+  T_{\mathrm{MN}} &= \SI{7.8}{\mega\newton},\\
+  \theta_0 &= 88^\circ.
+\end{align}
+
+The initial dynamic state is
+\begin{align}
+  t_0 &= 0, &
+  h_0 &= 0, &
+  x_0 &= 0,\\
+  v_{x,0} &= 0, &
+  v_{y,0} &= 0, &
+  m_f(0) &= m_{f,0}.
+\end{align}
+
+The software state begins as \code{READY}. After the launch button is pressed,
+the state becomes \code{COUNTDOWN}. The countdown lasts five simulated
+seconds. The flight clock is then reset to zero and the state becomes
+\code{ASCENT}.
+
+\section{Vehicle Mass and Fuel Consumption}
+
+\subsection{Dry and total mass}
+
+The model uses a fixed base dry mass
+\begin{equation}
+  m_{\mathrm{base}} = \SI{82000}{\kilogram}.
+\end{equation}
+
+Payload is added to obtain the complete dry mass:
+\begin{equation}
+  m_{\mathrm{dry}} = m_{\mathrm{base}} + m_{\mathrm{payload}}.
+  \label{eq:drymass}
+\end{equation}
+
+At any time, the total mass is
+\begin{equation}
+  m(t) = m_{\mathrm{dry}} + m_f(t),
+  \label{eq:totalmass}
+\end{equation}
+where $m_f(t)$ is the remaining fuel mass.
+
+For the default vehicle,
+\begin{align}
+  m_{\mathrm{dry}}
+    &= \SI{82000}{\kilogram}+\SI{12000}{\kilogram}\\
+    &= \SI{94000}{\kilogram},
+\end{align}
+and the initial total mass is
+\begin{align}
+  m(0)
+    &= \SI{94000}{\kilogram}+\SI{380000}{\kilogram}\\
+    &= \SI{474000}{\kilogram}.
+\end{align}
+
+\subsection{Throttle command}
+
+Let $u$ be the throttle fraction. The implementation uses
+\begin{equation}
+u =
+\begin{cases}
+0, & \text{during coast},\\
+0.72, & q > \SI{32}{\kilo\pascal},\\
+0.88, & t < \SI{3}{\second},\\
+1, & \text{otherwise}.
+\end{cases}
+\label{eq:throttle}
+\end{equation}
+
+The conditions are evaluated in the order shown by the program. In particular,
+coast always means zero throttle. The dynamic-pressure reduction takes
+priority over the first-three-seconds setting if both conditions were ever
+true simultaneously.
+
+\subsection{Burn-rate law}
+
+The propellant mass-flow approximation is
+\begin{equation}
+  \dot{m}_f = -190T_{\mathrm{MN}}u
+  \qquad \left[\si{\kilogram\per\second}\right].
+  \label{eq:burnrate}
+\end{equation}
+
+For the default thrust at full throttle,
+\begin{equation}
+  -\dot{m}_f
+  = 190(7.8)
+  = \SI{1482}{\kilogram\per\second}.
+\end{equation}
+
+During the initial $88\%$ throttle period,
+\begin{equation}
+  -\dot{m}_f
+  = 190(7.8)(0.88)
+  = \SI{1304.16}{\kilogram\per\second}.
+\end{equation}
+
+During the maximum-dynamic-pressure throttle reduction,
+\begin{equation}
+  -\dot{m}_f
+  = 190(7.8)(0.72)
+  = \SI{1067.04}{\kilogram\per\second}.
+\end{equation}
+
+For a numerical step of duration $\Delta t$, fuel is updated by
+\begin{equation}
+  \Delta m_f =
+  \min\left(m_f^n,\;190T_{\mathrm{MN}}u\Delta t\right),
+\end{equation}
+\begin{equation}
+  m_f^{n+1} = \max\left(0,\;m_f^n-\Delta m_f\right).
+  \label{eq:fuelupdate}
+\end{equation}
+
+When the fuel reaches zero, the vehicle enters the \code{COAST} state and
+thrust becomes zero.
+
+\subsection{Important staging simplification}
+
+At $t=\SI{68}{\second}$, the simulator announces stage separation and changes
+the displayed stage from 1 to 2. However, the current implementation does not
+jettison structural mass, switch engines, or change the thrust law. Therefore,
+staging is an event in the mission sequence and interface, not yet a separate
+physical mass discontinuity.
+
+A more complete model would apply
+\begin{equation}
+  m(t_s^+) = m(t_s^-) - m_{\mathrm{discarded}},
+\end{equation}
+and would define different $T$, $\dot{m}$, drag area, and engine performance
+for each stage.
+
+\section{Gravity Model}
+
+The simulator accounts for the decrease in gravity with altitude. It uses
+\begin{equation}
+  g(h) =
+  g_0
+  \left(
+    \frac{R_E}{R_E+h}
+  \right)^2,
+  \label{eq:gravity}
+\end{equation}
+where
+\begin{align}
+  g_0 &= \SI{9.80665}{\metre\per\second\squared},\\
+  R_E &= \SI{6371000}{\metre}.
+\end{align}
+
+At sea level, Equation~\eqref{eq:gravity} gives exactly $g_0$. At
+$h=\SI{200}{\kilo\metre}$,
+\begin{equation}
+  g(\SI{200}{\kilo\metre})
+  =
+  9.80665
+  \left(
+    \frac{6371}{6571}
+  \right)^2
+  \approx
+  \SI{9.22}{\metre\per\second\squared}.
+\end{equation}
+
+Gravity still remains strong in low Earth orbit. Astronauts feel weightless
+not because gravity has disappeared, but because the spacecraft and
+astronauts are falling together.
+
+\section{Atmosphere and Dynamic Pressure}
+
+\subsection{Exponential density model}
+
+Air density is approximated by
+\begin{equation}
+  \rho(h) = \rho_0 \exp\left(-\frac{h}{H}\right),
+  \label{eq:density}
+\end{equation}
+where
+\begin{align}
+  \rho_0 &= \SI{1.225}{\kilogram\per\metre\cubed},\\
+  H &= \SI{8500}{\metre}.
+\end{align}
+
+$H$ is the atmospheric scale height. Every increase of one scale height
+multiplies density by $e^{-1}\approx 0.368$. For example,
+\begin{align}
+  \rho(\SI{8.5}{\kilo\metre})
+    &= \rho_0e^{-1},\\
+  \rho(\SI{17}{\kilo\metre})
+    &= \rho_0e^{-2}.
+\end{align}
+
+The real atmosphere has temperature layers, winds, and changing composition.
+Equation~\eqref{eq:density} is deliberately much simpler.
+
+\subsection{Dynamic pressure}
+
+Dynamic pressure is
+\begin{equation}
+  q = \frac{1}{2}\rho v^2.
+  \label{eq:q}
+\end{equation}
+
+The program displays it in kilopascals:
+\begin{equation}
+  q_{\mathrm{kPa}} = \frac{q_{\mathrm{Pa}}}{1000}.
+\end{equation}
+
+Dynamic pressure rises early in flight because speed is increasing. It later
+falls because atmospheric density decreases exponentially. The maximum value
+is called \emph{max-Q}. The simulator reduces throttle to $72\%$ whenever the
+previous step's displayed dynamic pressure exceeds
+\SI{32}{\kilo\pascal}.
+
+\section{Aerodynamic Drag}
+
+\subsection{Drag magnitude}
+
+The standard drag equation is
+\begin{equation}
+  D = \frac{1}{2}\rho v^2 C_D A,
+  \label{eq:drag}
+\end{equation}
+where the simulator uses
+\begin{align}
+  C_D &= 0.3,\\
+  A &= \SI{18}{\metre\squared}.
+\end{align}
+
+The drag acceleration magnitude is
+\begin{equation}
+  a_D = \frac{D}{m}.
+  \label{eq:dragaccel}
+\end{equation}
+
+As fuel is burned and $m$ decreases, the same drag force would produce a
+larger acceleration. In practice, however, density becomes very small later
+in the ascent, so aerodynamic drag approaches zero.
+
+\subsection{Exact implemented component approximation}
+
+The software stores total speed $v$ and vertical velocity $v_y$. It recovers
+horizontal velocity using
+\begin{equation}
+  v_x =
+  \sqrt{
+    \max\left(0,\;v^2-v_y^2\right)
+  }.
+  \label{eq:recovervx}
+\end{equation}
+
+The implemented vertical drag term is
+\begin{equation}
+  a_{D,y}^{\mathrm{impl}}
+  =
+  a_D\sgn(v_y).
+  \label{eq:implementedverticaldrag}
+\end{equation}
+
+The implemented horizontal drag term is
+\begin{equation}
+  a_{D,x}^{\mathrm{impl}}
+  =
+  \begin{cases}
+  a_D
+  \sqrt{
+    \max\left(
+      0,\;
+      1-\left(\dfrac{v_y}{\max(v,1)}\right)^2
+    \right)
+  }, & v>0,\\[1.1em]
+  0, & v=0.
+  \end{cases}
+  \label{eq:implementedhorizontaldrag}
+\end{equation}
+
+These formulas are recorded here because they are the formulas actually used
+in the TypeScript model.
+
+\subsection{Physically rigorous vector form}
+
+For a physically consistent two-dimensional drag vector, drag should point
+exactly opposite the velocity:
+\begin{equation}
+  \vect{a}_D
+  =
+  -\frac{D}{m}\frac{\vect{v}}{\|\vect{v}\|}.
+  \label{eq:vectordrag}
+\end{equation}
+
+Its components would be
+\begin{align}
+  a_{D,x}
+    &= -a_D\frac{v_x}{v},\\
+  a_{D,y}
+    &= -a_D\frac{v_y}{v}.
+\end{align}
+
+Equation~\eqref{eq:vectordrag} is preferable for a future higher-fidelity
+version. The present implementation applies the full drag magnitude in the
+vertical direction, plus a projected horizontal term. Consequently, its drag
+components are an educational approximation and are not guaranteed to form a
+single vector of magnitude $a_D$.
+
+\section{Thrust and Thrust-to-Weight Ratio}
+
+\subsection{Thrust acceleration}
+
+During powered ascent,
+\begin{equation}
+  a_T = \frac{T_{\mathrm{N}}u}{m}
+      = \frac{10^6T_{\mathrm{MN}}u}{m}.
+  \label{eq:thrustaccel}
+\end{equation}
+
+If there is no fuel or the vehicle is not in the \code{ASCENT} state,
+\begin{equation}
+  a_T = 0.
+\end{equation}
+
+\subsection{Thrust-to-weight ratio}
+
+The sea-level thrust-to-weight ratio at full throttle is
+\begin{equation}
+  \mathrm{TWR}
+  =
+  \frac{T_{\mathrm{N}}}{mg_0}.
+  \label{eq:twr}
+\end{equation}
+
+For the default vehicle,
+\begin{align}
+  \mathrm{TWR}_0
+  &=
+  \frac{7.8\times10^6}
+  {(474000)(9.80665)}\\
+  &\approx 1.68.
+\end{align}
+
+At the initial $88\%$ throttle setting,
+\begin{equation}
+  \mathrm{TWR}_{0,88\%}
+  =0.88(1.68)
+  \approx 1.48.
+\end{equation}
+
+A vertical TWR above one means thrust can exceed weight and the rocket can
+accelerate upward. The TWR increases during flight because fuel is burned and
+the vehicle mass decreases.
+
+\section{Guidance and the Rocket's Tilt}
+
+\subsection{Programmed pitch-over}
+
+The simulator uses a programmed guidance law rather than solving an optimal
+control problem. Define the normalized guidance progress
+\begin{equation}
+  p(t)
+  =
+  \clamp\left(
+    \frac{t-\SI{12}{\second}}{\SI{190}{\second}},
+    0,
+    1
+  \right),
+  \label{eq:guidanceprogress}
+\end{equation}
+where
+\begin{equation}
+  \clamp(z,0,1)=\min\left(\max(z,0),1\right).
+\end{equation}
+
+The target angle is
+\begin{equation}
+  \theta_{\mathrm{target}}=6^\circ.
+\end{equation}
+
+The commanded guidance angle is linearly interpolated:
+\begin{equation}
+  \theta(t)
+  =
+  \theta_0
+  +
+  \left(
+    \theta_{\mathrm{target}}-\theta_0
+  \right)p(t).
+  \label{eq:guidanceangle}
+\end{equation}
+
+For the default $\theta_0=88^\circ$:
+\begin{itemize}
+  \item from $t=0$ to \SI{12}{\second}, $\theta=88^\circ$;
+  \item from \SI{12}{\second} to \SI{202}{\second}, the command moves
+        gradually from $88^\circ$ to $6^\circ$;
+  \item after \SI{202}{\second}, $\theta=6^\circ$.
+\end{itemize}
+
+\subsection{Thrust components}
+
+Because $\theta$ is measured above the horizontal,
+\begin{align}
+  a_{T,x} &= a_T\cos\theta,\\
+  a_{T,y} &= a_T\sin\theta.
+  \label{eq:thrustcomponents}
+\end{align}
+
+Near $\theta=90^\circ$,
+\begin{align}
+  \sin\theta &\approx 1,\\
+  \cos\theta &\approx 0,
+\end{align}
+so almost all thrust points upward.
+
+As the vehicle tilts toward the horizon, $\cos\theta$ grows and an increasing
+fraction of thrust builds horizontal speed.
+
+\subsection{Why a rocket tilts}
+
+Reaching space and reaching orbit are different problems. A vehicle can rise
+above the atmosphere and still fall back to Earth if it lacks horizontal
+velocity. A low circular orbit requires the vehicle to travel sideways so
+quickly that, while gravity continually bends its path downward, the curved
+Earth falls away beneath it at a matching rate.
+
+The tilt therefore performs three jobs:
+\begin{enumerate}
+  \item The early near-vertical segment clears the launch area and dense lower
+        atmosphere.
+  \item The gradual pitch-over avoids wasting the entire burn fighting gravity
+        vertically.
+  \item The late near-horizontal segment converts thrust primarily into
+        orbital velocity.
+\end{enumerate}
+
+Real launch vehicles often use a \emph{gravity turn}: after a small initial
+pitch maneuver, gravity naturally bends the trajectory while the vehicle
+attempts to keep its angle of attack small. The simulator visually resembles
+a gravity turn, but mathematically it uses the prescribed angle in
+Equation~\eqref{eq:guidanceangle}. It does not simulate rotational attitude or
+aerodynamic angle of attack.
+
+\section{Equations of Motion}
+
+\subsection{Vertical acceleration}
+
+The exact implemented vertical acceleration is
+\begin{equation}
+  a_y
+  =
+  a_T\sin\theta
+  -
+  g(h)
+  -
+  a_D\sgn(v_y).
+  \label{eq:verticalacceleration}
+\end{equation}
+
+The terms mean:
+\begin{itemize}
+  \item $a_T\sin\theta$ is upward thrust acceleration;
+  \item $g(h)$ is downward gravitational acceleration;
+  \item $a_D\sgn(v_y)$ opposes upward or downward vertical motion.
+\end{itemize}
+
+\subsection{Horizontal acceleration}
+
+The exact implemented horizontal acceleration is
+\begin{equation}
+  a_x
+  =
+  a_T\cos\theta
+  -
+  a_D
+  \sqrt{
+    \max\left(
+      0,\;
+      1-\left(\frac{v_y}{\max(v,1)}\right)^2
+    \right)
+  },
+  \label{eq:horizontalacceleration}
+\end{equation}
+when $v>0$. At rest, the horizontal drag contribution is zero.
+
+\subsection{Compact force interpretation}
+
+Conceptually, the intended continuous model is
+\begin{equation}
+  m\dot{\vect{v}}
+  =
+  \vect{T}
+  +
+  \vect{D}
+  +
+  \vect{W},
+\end{equation}
+where
+\begin{align}
+  \vect{T}
+    &= T u
+       \begin{bmatrix}
+       \cos\theta\\
+       \sin\theta
+       \end{bmatrix},\\
+  \vect{W}
+    &= m
+       \begin{bmatrix}
+       0\\
+       -g(h)
+       \end{bmatrix},\\
+  \vect{D}
+    &\approx
+       \text{the implemented drag decomposition}.
+\end{align}
+
+\section{Numerical Integration}
+
+The simulator does not solve the differential equations symbolically. It
+advances the state in small time increments $\Delta t$.
+
+\subsection{Simulation time step}
+
+The browser timer runs approximately every \SI{0.05}{\second}. The actual
+elapsed wall-clock time is measured and limited:
+\begin{equation}
+  \Delta t_{\mathrm{real}}
+  =
+  \min\left(
+    \frac{t_{\mathrm{now}}-t_{\mathrm{last}}}{1000},
+    0.1
+  \right).
+\end{equation}
+
+If the selected simulation speed is $s\in\{1,2,4\}$, the physics step is
+\begin{equation}
+  \Delta t = s\Delta t_{\mathrm{real}}.
+\end{equation}
+
+The cap at \SI{0.1}{\second} prevents a long browser pause from creating one
+enormous integration jump.
+
+\subsection{Velocity update}
+
+Vertical velocity uses forward Euler integration:
+\begin{equation}
+  v_y^{n+1}
+  =
+  v_y^n+a_y^n\Delta t.
+  \label{eq:vyupdate}
+\end{equation}
+
+Horizontal velocity is first reconstructed from the stored speed and vertical
+velocity:
+\begin{equation}
+  v_x^n
+  =
+  \sqrt{
+    \max\left(0,\;(v^n)^2-(v_y^n)^2\right)
+  }.
+\end{equation}
+
+It is then updated by
+\begin{equation}
+  v_x^{n+1}
+  =
+  \max\left(
+    0,\;
+    v_x^n+a_x^n\Delta t
+  \right).
+  \label{eq:vxupdate}
+\end{equation}
+
+The non-negativity constraint means the model does not permit the rocket to
+travel backward in downrange position.
+
+Total speed is recomputed:
+\begin{equation}
+  v^{n+1}
+  =
+  \sqrt{
+    (v_y^{n+1})^2+(v_x^{n+1})^2
+  }.
+  \label{eq:speedupdate}
+\end{equation}
+
+\subsection{Position update}
+
+Altitude uses the trapezoidal average of old and new vertical velocity:
+\begin{equation}
+  h_{\mathrm{km}}^{n+1}
+  =
+  \max\left[
+    0,\;
+    h_{\mathrm{km}}^n
+    +
+    \frac{v_y^n+v_y^{n+1}}{2}
+    \frac{\Delta t}{1000}
+  \right].
+  \label{eq:altitudeupdate}
+\end{equation}
+
+Downrange position uses the newly updated horizontal velocity:
+\begin{equation}
+  x_{\mathrm{km}}^{n+1}
+  =
+  x_{\mathrm{km}}^n
+  +
+  v_x^{n+1}\frac{\Delta t}{1000}.
+  \label{eq:downrangeupdate}
+\end{equation}
+
+\subsection{Displayed acceleration}
+
+The telemetry acceleration is
+\begin{equation}
+  a_{\mathrm{display}}
+  =
+  \frac{
+    \sqrt{a_x^2+a_y^2}
+  }{g_0}.
+  \label{eq:displayacceleration}
+\end{equation}
+
+This is the magnitude of coordinate acceleration expressed in units of $g_0$.
+It is not exactly the proper acceleration that an onboard accelerometer or
+crew member would feel, because gravity is included in $a_y$. A true
+accelerometer measures non-gravitational specific force.
+
+\subsection{Update ordering}
+
+For fidelity to the code, it is useful to note the order:
+\begin{enumerate}
+  \item advance time;
+  \item calculate mass and throttle using the current state;
+  \item consume fuel;
+  \item calculate guidance, gravity, density, drag, and thrust;
+  \item calculate acceleration;
+  \item update velocity;
+  \item update altitude and downrange distance;
+  \item calculate displayed acceleration and dynamic pressure;
+  \item evaluate staging and mission-state conditions.
+\end{enumerate}
+
+Density is calculated from the old altitude, while displayed dynamic pressure
+uses that density and the newly updated speed. This one-step mixing is small
+for short $\Delta t$, but it is another reason the model should be regarded as
+an interactive approximation.
+
+\section{Events and Mission Logic}
+
+\subsection{Stage separation}
+
+The stage indicator changes when
+\begin{equation}
+  \text{stage}=1
+  \quad\text{and}\quad
+  t\geq\SI{68}{\second}.
+\end{equation}
+
+\subsection{Karman-line event}
+
+The simulator records a Karman-line approach event when a step crosses
+\SI{80}{\kilo\metre}:
+\begin{equation}
+  h^n < \SI{80}{\kilo\metre}
+  \quad\text{and}\quad
+  h^{n+1}\geq\SI{80}{\kilo\metre}.
+\end{equation}
+
+The internationally common convention for the Karman line is
+\SI{100}{\kilo\metre}; the simulator's \SI{80}{\kilo\metre} trigger should
+therefore be understood as an early ``approach'' marker rather than the
+conventional boundary itself.
+
+\subsection{Implemented orbit criterion}
+
+The simulation declares \code{ORBIT} when all three conditions are met:
+\begin{align}
+  h &\geq \SI{180}{\kilo\metre},\\
+  v_x &\geq \SI{6700}{\metre\per\second},\\
+  v_y &> \SI{-250}{\metre\per\second}.
+  \label{eq:orbitcriterion}
+\end{align}
+
+This is a game-like insertion rule. It says that the vehicle is high enough,
+fast enough horizontally, and not descending too rapidly.
+
+\subsection{Impact and timeout}
+
+Mission failure due to impact occurs when
+\begin{align}
+  h &\leq 0,\\
+  t &> \SI{15}{\second},\\
+  v_y &<0.
+\end{align}
+
+Mission failure due to a missed insertion window occurs when
+\begin{equation}
+  t>\SI{360}{\second}.
+\end{equation}
+
+\section{Real Orbital Speed Compared with the Simulator}
+
+For a circular orbit in a spherical two-body model, gravity supplies the
+required centripetal acceleration:
+\begin{equation}
+  \frac{\mu}{r^2}
+  =
+  \frac{v_c^2}{r},
+\end{equation}
+where $\mu=GM_E$ is Earth's standard gravitational parameter. Therefore,
+\begin{equation}
+  v_c = \sqrt{\frac{\mu}{r}}.
+  \label{eq:circularspeed}
+\end{equation}
+
+Using
+\begin{align}
+  \mu &\approx \SI{3.986004418e14}{\metre\cubed\per\second\squared},\\
+  r &= R_E+h,
+\end{align}
+the circular speed at \SI{200}{\kilo\metre} is approximately
+\begin{equation}
+  v_c
+  =
+  \sqrt{
+    \frac{3.986004418\times10^{14}}
+    {6371000+200000}
+  }
+  \approx
+  \SI{7.79}{\kilo\metre\per\second}.
+\end{equation}
+
+The user interface therefore shows \SI{7.80}{\kilo\metre\per\second} as the
+orbital reference speed. However, the implemented success threshold is only
+\SI{6.7}{\kilo\metre\per\second} horizontally. That lower threshold makes the
+interactive mission easier to complete. A rigorous orbit determination would
+compute orbital energy and angular momentum rather than use
+Equation~\eqref{eq:orbitcriterion}.
+
+\subsection{Specific orbital energy}
+
+A more rigorous diagnostic is specific orbital energy:
+\begin{equation}
+  \varepsilon
+  =
+  \frac{v^2}{2}
+  -
+  \frac{\mu}{r}.
+  \label{eq:energy}
+\end{equation}
+
+For a bound orbit, $\varepsilon<0$. The semi-major axis is
+\begin{equation}
+  a
+  =
+  -\frac{\mu}{2\varepsilon}.
+\end{equation}
+
+In a full two-dimensional orbital model, one would also compute specific
+angular momentum,
+\begin{equation}
+  \vect{h}_{\mathrm{orb}}
+  =
+  \vect{r}\times\vect{v},
+\end{equation}
+and eccentricity. The periapsis altitude could then be checked to ensure that
+the orbit does not intersect Earth or the atmosphere.
+
+\section{Default Launch: Numerical Results}
+
+The following values were generated by stepping the same TypeScript
+simulation with the default configuration and $\Delta t=\SI{0.05}{\second}$.
+Small differences may appear in the browser because its measured real-time
+step varies slightly.
+
+\begin{longtable}{
+  r
+  r
+  r
+  r
+  r
+  r
+  r
+  r
+}
+\caption{Default simulated ascent. The final row satisfies the implemented
+orbit criterion.}
+\label{tab:default-flight}\\
+\toprule
+$t$ (s) &
+$h$ (km) &
+$v$ (km/s) &
+$v_y$ (km/s) &
+$x$ (km) &
+Fuel (kg) &
+$q$ (kPa) &
+Stage\\
+\midrule
+\endfirsthead
+\toprule
+$t$ (s) &
+$h$ (km) &
+$v$ (km/s) &
+$v_y$ (km/s) &
+$x$ (km) &
+Fuel (kg) &
+$q$ (kPa) &
+Stage\\
+\midrule
+\endhead
+0.00   & 0.00   & 0.000 & 0.000 & 0.00   & 380000 & 0.00  & 1\\
+30.00  & 3.02   & 0.216 & 0.213 & 0.39   & 336082 & 20.14 & 1\\
+60.05  & 12.88  & 0.482 & 0.442 & 3.54   & 292752 & 31.41 & 1\\
+68.05  & 16.69  & 0.572 & 0.510 & 5.34   & 280896 & 28.21 & 2\\
+90.05  & 29.98  & 0.860 & 0.699 & 13.53  & 248292 & 13.37 & 2\\
+120.05 & 54.72  & 1.370 & 0.946 & 35.45  & 203832 & 1.85  & 2\\
+180.00 & 122.10 & 2.902 & 1.232 & 139.11 & 114986 & 0.003 & 2\\
+240.00 & 191.17 & 5.615 & 1.047 & 375.26 & 26066  & $\approx0$ & 2\\
+256.40 & 208.09 & 6.778 & 1.021 & 475.10 & 1761   & $\approx0$ & 2\\
+\bottomrule
+\end{longtable}
+
+\subsection{Interpreting the table}
+
+At \SI{30}{\second}, nearly all velocity is vertical. By
+\SI{120}{\second}, horizontal velocity has become significant as the guidance
+law pitches the vehicle over. At \SI{240}{\second}, total speed is high and
+the atmosphere is essentially absent in the exponential model. At about
+\SI{256.4}{\second}, the horizontal component exceeds
+\SI{6.7}{\kilo\metre\per\second} above \SI{180}{\kilo\metre}, so the
+simulator declares orbit.
+
+The vehicle still has a vertical velocity of approximately
+\SI{1.02}{\kilo\metre\per\second} at that moment. This would not be a circular
+orbit in a rigorous orbital-mechanics model; it would represent a strongly
+ascending trajectory whose eventual orbit would need to be evaluated using
+energy, angular momentum, and periapsis.
+
+\section{Energy and Losses}
+
+The ideal rocket equation is not explicitly used by the program, but it
+provides useful context:
+\begin{equation}
+  \Delta v_{\mathrm{ideal}}
+  =
+  v_e\ln\left(\frac{m_0}{m_f}\right),
+  \label{eq:rocket}
+\end{equation}
+where $v_e$ is effective exhaust velocity. Equivalently,
+\begin{equation}
+  v_e=I_{\mathrm{sp}}g_0.
+\end{equation}
+
+The simulator instead specifies thrust and an empirical burn rate directly.
+The implied effective exhaust velocity at full throttle is
+\begin{equation}
+  v_{e,\mathrm{implied}}
+  =
+  \frac{T}{\dot{m}}
+  =
+  \frac{7.8\times10^6}{1482}
+  \approx
+  \SI{5263}{\metre\per\second}.
+\end{equation}
+
+The implied specific impulse is
+\begin{equation}
+  I_{\mathrm{sp,implied}}
+  =
+  \frac{v_e}{g_0}
+  \approx
+  \SI{537}{\second}.
+\end{equation}
+
+That value is high for a chemical launch engine. This is another deliberate
+gameplay simplification that helps the default vehicle reach the insertion
+condition.
+
+Real ascent performance is commonly described as
+\begin{equation}
+  \Delta v_{\mathrm{ideal}}
+  =
+  \Delta v_{\mathrm{vehicle}}
+  +
+  \Delta v_{\mathrm{gravity\ loss}}
+  +
+  \Delta v_{\mathrm{drag\ loss}}
+  +
+  \Delta v_{\mathrm{steering\ loss}}.
+\end{equation}
+
+Pitching too slowly wastes propellant fighting gravity. Pitching too quickly
+can keep the rocket in dense air while it develops large horizontal speed,
+increasing drag and structural load. Guidance therefore balances gravity
+loss, drag loss, heating, structural limits, and the desired orbit.
+
+\section{Algorithm Summary}
+
+The simulator step can be summarized as follows:
+
+\begin{lstlisting}[style=siyaya,language=Java,caption={Physics-step pseudocode}]
+advance simulation time
+
+if countdown has reached 5 seconds:
+    enter ASCENT and reset flight time
+
+if status is not ASCENT or COAST:
+    return
+
+convert altitude from km to m
+compute dry mass and total mass
+choose throttle from coast, max-Q, and startup rules
+consume fuel
+
+if fuel reaches zero:
+    enter COAST
+
+compute programmed guidance angle
+compute altitude-dependent gravity
+compute exponential air density
+compute drag force and drag acceleration
+compute thrust acceleration
+
+resolve thrust and approximate drag into x and y acceleration
+integrate vertical and horizontal velocity
+recompute total speed
+integrate altitude and downrange position
+compute displayed acceleration and dynamic pressure
+
+if time reaches 68 seconds:
+    announce stage separation
+
+if altitude crosses 80 km:
+    announce Karman-line approach
+
+if altitude, horizontal speed, and descent-rate tests pass:
+    declare ORBIT
+else if the vehicle impacts the surface:
+    declare MISSION FAILED
+else if time exceeds 360 seconds:
+    declare MISSION FAILED
+\end{lstlisting}
+
+\section{How to Improve the Model}
+
+A higher-fidelity second version could make the following changes.
+
+\subsection{Use position relative to Earth's centre}
+
+Instead of flat coordinates $(x,h)$, use an Earth-centred position vector
+$\vect{r}$ and velocity vector $\vect{v}$:
+\begin{equation}
+  \ddot{\vect{r}}
+  =
+  -\mu\frac{\vect{r}}{\|\vect{r}\|^3}
+  +
+  \frac{\vect{T}+\vect{D}}{m}.
+\end{equation}
+
+This automatically curves the trajectory around Earth and allows genuine
+orbital propagation.
+
+\subsection{Use vector-consistent drag}
+
+Replace the approximate component rules with
+\begin{equation}
+  \vect{D}
+  =
+  -\frac{1}{2}\rho C_DA
+  \|\vect{v}_{\mathrm{rel}}\|
+  \vect{v}_{\mathrm{rel}},
+\end{equation}
+where $\vect{v}_{\mathrm{rel}}$ is velocity relative to the rotating
+atmosphere.
+
+\subsection{Model stages physically}
+
+For each stage $i$, define
+\begin{equation}
+  \left(
+    m_{\mathrm{dry},i},
+    m_{\mathrm{prop},i},
+    T_i,
+    I_{\mathrm{sp},i},
+    C_{D,i},
+    A_i
+  \right).
+\end{equation}
+
+At separation, discard the empty stage mass and activate the next engine.
+
+\subsection{Use orbital elements for success}
+
+After engine cutoff, compute the osculating orbit from
+$\vect{r}$ and $\vect{v}$. Declare success only if, for example,
+\begin{align}
+  h_{\mathrm{periapsis}} &> \SI{150}{\kilo\metre},\\
+  h_{\mathrm{apoapsis}} &< \text{mission upper limit}.
+\end{align}
+
+\subsection{Use a higher-order integrator}
+
+Forward Euler is simple but accumulates numerical error. A fourth-order
+Runge--Kutta method would estimate
+\begin{align}
+  k_1 &= f(t_n,y_n),\\
+  k_2 &= f\left(t_n+\frac{\Delta t}{2},
+                y_n+\frac{\Delta t}{2}k_1\right),\\
+  k_3 &= f\left(t_n+\frac{\Delta t}{2},
+                y_n+\frac{\Delta t}{2}k_2\right),\\
+  k_4 &= f(t_n+\Delta t,y_n+\Delta tk_3),
+\end{align}
+then update
+\begin{equation}
+  y_{n+1}
+  =
+  y_n
+  +
+  \frac{\Delta t}{6}
+  \left(
+    k_1+2k_2+2k_3+k_4
+  \right).
+\end{equation}
+
+\section{Source-Code Mapping}
+
+The equations in this document correspond directly to the project files:
+\begin{itemize}
+  \item \code{src/simulation.ts}: constants, throttle, fuel consumption,
+        forces, integration, and mission conditions;
+  \item \code{src/types.ts}: configuration, telemetry, event, and state
+        definitions;
+  \item \code{src/App.tsx}: real-time timer, speed multiplier, control logic,
+        charts, and telemetry presentation.
+\end{itemize}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{ll}
+\toprule
+Implementation concept & Main equation or section\\
+\midrule
+Total mass & Equations~\eqref{eq:drymass}--\eqref{eq:totalmass}\\
+Throttle & Equation~\eqref{eq:throttle}\\
+Fuel consumption & Equations~\eqref{eq:burnrate}--\eqref{eq:fuelupdate}\\
+Gravity & Equation~\eqref{eq:gravity}\\
+Atmosphere & Equation~\eqref{eq:density}\\
+Dynamic pressure & Equation~\eqref{eq:q}\\
+Drag & Equations~\eqref{eq:drag}--\eqref{eq:implementedhorizontaldrag}\\
+Guidance tilt & Equations~\eqref{eq:guidanceprogress}--\eqref{eq:guidanceangle}\\
+Acceleration & Equations~\eqref{eq:verticalacceleration}--\eqref{eq:horizontalacceleration}\\
+Integration & Equations~\eqref{eq:vyupdate}--\eqref{eq:downrangeupdate}\\
+Orbit declaration & Equation~\eqref{eq:orbitcriterion}\\
+\bottomrule
+\end{tabular}
+\caption{Quick map from software concepts to mathematical definitions.}
+\end{table}
+
+\section{Final Perspective}
+
+The launch animation is the visible result of a repeated mathematical loop:
+\begin{equation}
+  \boxed{
+  \text{configuration}
+  \longrightarrow
+  \text{forces}
+  \longrightarrow
+  \text{acceleration}
+  \longrightarrow
+  \text{velocity}
+  \longrightarrow
+  \text{position}
+  }
+\end{equation}
+
+The rocket begins nearly vertical because it must climb through the
+atmosphere. It tilts because orbit requires horizontal velocity. Its
+acceleration changes because thrust is divided by a mass that falls as fuel is
+burned. Drag first rises and then disappears because speed increases while air
+density collapses. Gravity remains important throughout the ascent. Finally,
+the simulator checks whether the rocket is high enough and moving sideways
+fast enough to call the mission an orbital success.
+
+That is the mathematical story behind the launch shown in the browser.
+
+\end{document}
